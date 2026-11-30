@@ -106,15 +106,20 @@ public enum ProcessLauncher {
 		
 		if let workingDirectory {
 			// `posix_spawn_file_actions_addchdir(3)` superseded the `_np`
-			// spelling in macOS 26.0 (same syscall, standardized name); the
-			// package's macOS 27.0 floor makes it unconditionally available,
-			// and the `_np` form now warns as deprecated. The platform list is
-			// unchanged: both spellings are `__API_UNAVAILABLE(ios, tvos,
-			// watchos)`, and this whole file is `#if canImport(AppKit)`, so
-			// only macOS ever compiles it.
+			// spelling in macOS 26.0 (same syscall, standardized name). The
+			// package's floor is macOS 15, so the standardized name is used
+			// where it exists (macOS 26 and later, unchanged behaviour) and
+			// the `_np` spelling, which is deprecated from 26, only below
+			// that. The platform list is unchanged: both spellings are
+			// `__API_UNAVAILABLE(ios, tvos, watchos)`, and this whole file is
+			// `#if canImport(AppKit)`, so only macOS ever compiles it.
 			let result = workingDirectory.withCString { pointer -> Int32 in
 		#if os(macOS) || os(iOS) || os(tvOS) || os(watchOS)
-				return posix_spawn_file_actions_addchdir(&fileActions, pointer)
+				if #available(macOS 26.0, *) {
+					return posix_spawn_file_actions_addchdir(&fileActions, pointer)
+				} else {
+					return posix_spawn_file_actions_addchdir_np(&fileActions, pointer)
+				}
 		#else
 				return 0
 		#endif
