@@ -2,6 +2,22 @@
 
 All notable changes to ProcessKit are documented in this file.
 
+## [0.1.0-beta.8] - 2026-11-30
+
+Lowers the platform floor from macOS 27 / iOS 27 to macOS 15 / iOS 18. No
+public API changes, and no behavior change on macOS 26 and later.
+
+- **Floor: macOS 15 / iOS 18.** The 27 floor was the workspace default, not a
+  requirement of this package. A consumer cannot declare a floor below a
+  dependency's, so it forced every dependent up to 27. macOS 15 / iOS 18 is
+  the technical minimum: `ProcessTermination` uses `Synchronization.Mutex`,
+  which needs macOS 15 / iOS 18.
+- **Working-directory spawn action below macOS 26.** `ProcessLauncher` sets
+  the child's working directory with `posix_spawn_file_actions_addchdir`,
+  which exists from macOS 26. Below that it now calls
+  `posix_spawn_file_actions_addchdir_np`, the earlier spelling of the same
+  file action. On macOS 26 and later the call is the one it always was.
+
 ## [0.1.0-beta.7] - 2026-11-17
 
 Remediates the 2026-11-17 Ready Room review. No public API changes: every

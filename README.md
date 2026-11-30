@@ -50,7 +50,7 @@ application logging (functions accept a plain `(String) -> Void` logger).
 ## Requirements
 
 - Swift 6.3+ (Swift 6 language mode, strict concurrency)
-- macOS 27+. iOS 27+ compiles the module (spawning itself is a macOS
+- macOS 15+. iOS 18+ compiles the module (spawning itself is a macOS
   capability, gated `#if canImport(AppKit)`), so macOS+iOS consumers can
   depend on it unconditionally.
 
@@ -58,9 +58,9 @@ application logging (functions accept a plain `(String) -> Void` logger).
 
 ```swift
 dependencies: [
-    // 0.1.0-beta.7 is a prerelease identifier — SwiftPM only resolves
+    // 0.1.0-beta.8 is a prerelease identifier — SwiftPM only resolves
     // prerelease tags when the lower bound itself names one.
-    .package(url: "https://github.com/ajmcclary/ProcessKit.git", .upToNextMinor(from: "0.1.0-beta.7"))
+    .package(url: "https://github.com/ajmcclary/ProcessKit.git", .upToNextMinor(from: "0.1.0-beta.8"))
 ]
 ```
 
