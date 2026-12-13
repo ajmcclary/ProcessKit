@@ -19,10 +19,3 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
-
----
-
-This license covers DiagramKit's own source code. DiagramKit bundles and
-depends on third-party assets and libraries under their own licenses (MIT,
-Apache-2.0, and SIL OFL 1.1) — see ATTRIBUTION.md and THIRD_PARTY_LICENSES.md
-for the full accounting, including upstream mermaid-js lineage.
