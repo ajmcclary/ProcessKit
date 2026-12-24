@@ -153,6 +153,66 @@ final class JSONStreamFramerTests: XCTestCase {
 		XCTAssertTrue(r.remainder.isEmpty)
 	}
 
+	// MARK: Buffering across reads
+
+	/// The README's "Buffering across reads" example. Keep the two in step.
+	func testREADMEBufferingExample() {
+		// Newline-delimited: the framer holds the incomplete line.
+		let ndjson = Data("{\"text\":\"say \\\"hi\\\" 👋\"}\n\n{\"last\":1}".utf8)
+		let lineSplit = ndjson.firstIndex(of: 0xF0)! + 2 // 👋 is F0 9F 91 8B
+		var framer = LineFramer()
+		var lines: [String] = []
+		for read in [ndjson[..<lineSplit], ndjson[lineSplit...]] {
+			framer.feed(read) { lines.append(String(decoding: $0, as: UTF8.self)) }
+		}
+		framer.flush { lines.append(String(decoding: $0, as: UTF8.self)) }
+		XCTAssertEqual(lines, [#"{"text":"say \"hi\" 👋"}"#, "", #"{"last":1}"#])
+
+		// Concatenated objects: you hold the buffer.
+		let concatenated = Data(#"{"text":"say \"hi\" 👋"}{"next":"#.utf8)
+		let objectSplit = concatenated.firstIndex(of: 0xF0)! + 2
+		var buffer = Data()
+		var objects: [String] = []
+		for read in [concatenated[..<objectSplit], concatenated[objectSplit...]] {
+			buffer.append(read)
+			let result = JSONStreamFramer.splitConcatenatedObjects(buffer)
+			objects += result.frames.map { String(decoding: $0, as: UTF8.self) }
+			// Both empty: only noise so far, or an incomplete scalar. Keep the bytes.
+			if !result.frames.isEmpty || !result.remainder.isEmpty {
+				buffer = result.remainder
+			}
+		}
+		XCTAssertEqual(objects, [#"{"text":"say \"hi\" 👋"}"#])
+		XCTAssertEqual(buffer, Data(#"{"next":"#.utf8))
+	}
+
+	/// Splits escaped, multibyte JSON at every byte offset, so the first read
+	/// ends inside every scalar and escape in turn. No bytes may be lost.
+	func testCallerBufferRecoversFramesAndRemainderAtEveryTwoReadSplit() {
+		let expected = [#"{"t":"é \"}{\" \\ नम 👋"}"#, #"{"ü":{"n":1}}"#]
+		let tail = #"{"open":"ß \"🙂"#
+		let input = Data((expected.joined() + tail).utf8)
+		var splitsInsideScalar = 0
+
+		for split in 1..<input.count {
+			if input[split] & 0xC0 == 0x80 { splitsInsideScalar += 1 }
+			var buffer = Data()
+			var frames: [Data] = []
+			for read in [input[..<split], input[split...]] {
+				buffer.append(read)
+				let result = JSONStreamFramer.splitConcatenatedObjects(buffer)
+				frames += result.frames
+				if !result.frames.isEmpty || !result.remainder.isEmpty {
+					buffer = result.remainder
+				}
+			}
+			XCTAssertEqual(frames, expected.map { Data($0.utf8) }, "split at byte \(split)")
+			XCTAssertEqual(buffer, Data(tail.utf8), "split at byte \(split)")
+		}
+		// é, ü and ß have 1 continuation byte, न and म 2, 👋 and 🙂 3.
+		XCTAssertEqual(splitsInsideScalar, 13)
+	}
+
 	/// The two former callers apply DIFFERENT gates over these frames. Leading
 	/// noise yields exactly one frame whose byte length differs from the input:
 	/// Claude's `segments.count > 1` gate is FALSE (no-op) while Codex's

@@ -1,5 +1,11 @@
 import Foundation
 
+/// Appends `chunk` to `buffer`, then drops the oldest bytes so that at most
+/// `limit` bytes remain. Use it to keep the end of a log such as stderr.
+///
+/// The cut is by byte and can fall inside a UTF-8 scalar, so decode the result
+/// leniently. Nothing happens, and an oversized `buffer` is not trimmed, when
+/// `chunk` is empty or `limit` is not positive.
 @inline(__always)
 public func appendTail(_ buffer: inout Data, chunk: Data, limit: Int) {
 	guard limit > 0, !chunk.isEmpty else { return }
@@ -10,6 +16,12 @@ public func appendTail(_ buffer: inout Data, chunk: Data, limit: Int) {
 	}
 }
 
+/// Decodes the longest valid UTF-8 prefix of `data` that fits in `limit` bytes,
+/// for example to log the start of a payload.
+///
+/// - Returns: The text, and whether any bytes of `data` were left out, either by
+///   the limit or because they are not valid UTF-8. `nil` when `data` is empty,
+///   `limit` is not positive, or no non-empty prefix within the limit is valid.
 @inline(__always)
 public func makeUTF8Sample(from data: Data, limit: Int) -> (String, Bool)? {
 	guard limit > 0, !data.isEmpty else { return nil }
@@ -33,6 +45,16 @@ public func makeUTF8Sample(from data: Data, limit: Int) -> (String, Bool)? {
 /// tracking is only active when the current line begins with `{` or `[` (a "JSON
 /// candidate"). Lines that start with any other non-whitespace byte are split on
 /// every `\n` unconditionally.
+///
+/// Pass reads to ``feed(_:onDiagnostic:onLine:)`` in arrival order, whatever
+/// their boundaries: the framer works on bytes and holds an incomplete line until
+/// a later read ends it, so a read may stop inside a UTF-8 scalar, an escape or a
+/// CRLF. Call ``flush(_:)`` at end of stream to get a last line without a newline.
+/// Lines are not validated as UTF-8 or JSON. For objects that are concatenated
+/// without newlines, use ``JSONStreamFramer``.
+///
+/// Use one framer per stream (stdout and stderr each need their own). It is a
+/// value: a copy takes the buffered bytes with it and then frames independently.
 ///
 /// A JSON candidate whose string never closes (an odd-quote log line such as
 /// `[WARN] "abc`, or a truncated record) would otherwise keep the framer
@@ -69,12 +91,21 @@ public func makeUTF8Sample(from data: Data, limit: Int) -> (String, Bool)? {
 /// promotion out of RepoPromptCore a Swift 6 consumer could not pass a
 /// framer across an actor boundary. Additive only — no behavior change.
 public struct LineFramer: Sendable {
+	/// Bounds, in bytes, on the incomplete line that a framer holds between reads.
+	///
+	/// They are checked at the end of each `feed`, against the bytes still
+	/// waiting for a newline, so the smaller of `maxLineBytes` and
+	/// `maxCarryBytes` takes effect. They do not cap the lines you receive: a
+	/// long line that is completed within a `feed` is delivered whole.
 	public struct Limits: Sendable {
-		/// Maximum bytes allowed in a single logical line before overflow handling.
+		/// Maximum bytes an incomplete logical line may hold after a `feed` before overflow handling.
 		public var maxLineBytes: Int
 		/// Maximum bytes the carry buffer may accumulate across chunks before overflow.
 		public var maxCarryBytes: Int
 		/// When overflow occurs, retain this many trailing bytes so downstream tail-recovery can still find embedded JSON.
+		///
+		/// Keep this below both maximums, or an overflow may not shrink the
+		/// buffer. Zero keeps nothing.
 		public var tailRetainBytes: Int
 
 		public init(maxLineBytes: Int, maxCarryBytes: Int, tailRetainBytes: Int) {
@@ -83,6 +114,7 @@ public struct LineFramer: Sendable {
 			self.tailRetainBytes = tailRetainBytes
 		}
 
+		/// 8 MB per line, 16 MB of carry and a 128 KB retained tail.
 		public static let `default` = Limits(
 			maxLineBytes: 8 * 1024 * 1024,     // 8 MB
 			maxCarryBytes: 16 * 1024 * 1024,    // 16 MB
@@ -90,8 +122,12 @@ public struct LineFramer: Sendable {
 		)
 	}
 
+	/// A condition that the framer recovered from. Framing continues after it.
 	public enum Diagnostic: Sendable {
 		/// Carry buffer exceeded limits; prefix was discarded, tail retained, quote state reset.
+		///
+		/// Data was lost. The retained tail begins mid-line, possibly inside a
+		/// UTF-8 scalar, and arrives as the start of the next line.
 		case overflow(droppedBytes: Int, retainedBytes: Int)
 		/// Quote-tracking state was force-reset because the line is not a JSON candidate.
 		case nonJSONCandidateQuoteStateReset
@@ -110,12 +146,26 @@ public struct LineFramer: Sendable {
 	/// while the logical line is still on its first physical line.
 	private var physicalLineStart: Int?
 
+	/// The limits this framer was created with.
 	public let limits: Limits
 
+	/// Creates a framer with nothing buffered.
 	public init(limits: Limits = .default) {
 		self.limits = limits
 	}
 
+	/// Adds one read and delivers every line it completes.
+	///
+	/// Bytes after the last completed line stay in the framer. An empty `chunk`
+	/// does nothing; it is not taken as end of stream.
+	///
+	/// - Parameters:
+	///   - chunk: The next bytes of the stream, of any length.
+	///   - onDiagnostic: Called for each recovered condition, after all of this
+	///     call's lines. Ignored by default, which makes an overflow silent.
+	///   - onLine: Called before `feed` returns, once per line in stream order.
+	///     The line excludes its `\n` and one `\r` before it. An empty line
+	///     arrives as empty `Data`, so skip those before decoding JSON.
 	public mutating func feed(_ chunk: Data, onDiagnostic: (Diagnostic) -> Void = { _ in }, onLine: (Data) -> Void) {
 		guard !chunk.isEmpty else { return }
 
@@ -224,6 +274,15 @@ public struct LineFramer: Sendable {
 		}
 	}
 
+	/// Delivers the incomplete line, if any, and resets the framer for reuse.
+	///
+	/// Call it once at end of stream. Calling it between reads would cut a line
+	/// in two. `onLine` is not called when nothing is buffered, so input that ends
+	/// with a newline produces no extra empty line.
+	///
+	/// The bytes are delivered as they are: a trailing `\r` stays, and if a JSON
+	/// string never closed they can contain raw newlines. The record may be
+	/// truncated.
 	public mutating func flush(_ onLine: (Data) -> Void) {
 		if !carry.isEmpty {
 			onLine(carry)
@@ -483,6 +542,8 @@ private enum StrictJSONScan {
 	}
 }
 
+/// Whether `byte` is a space, tab, LF, VT, FF or CR. JSON itself does not allow
+/// VT or FF as whitespace.
 @inline(__always)
 public func isASCIIWhitespace(_ byte: UInt8) -> Bool {
 	switch byte {
@@ -493,6 +554,9 @@ public func isASCIIWhitespace(_ byte: UInt8) -> Bool {
 	}
 }
 
+/// Copies `data` without leading and trailing ASCII whitespace, as defined by
+/// ``isASCIIWhitespace(_:)``. Returns `nil`, not empty `Data`, when nothing is
+/// left, which makes it a convenient filter for blank lines.
 @inline(__always)
 public func trimmedASCIIWhitespace(_ data: Data) -> Data? {
 	var start = data.startIndex
@@ -517,7 +581,8 @@ public func trimmedASCIIWhitespace(_ data: Data) -> Data? {
 /// unescaped shell line continuation (`\` + newline) means.
 ///
 /// Returns `nil` when no repair is needed or when the payload is not a JSON
-/// candidate (`{...}` / `[...]`).
+/// candidate (`{...}` / `[...]`), so decode `repaired ?? original`. The result is
+/// not validated and can still fail to decode.
 public func repairJSONStringControlCharacters(_ data: Data) -> Data? {
 	guard !data.isEmpty else { return nil }
 	guard data.contains(where: { $0 < 0x20 }) else { return nil }
