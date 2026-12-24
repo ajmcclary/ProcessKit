@@ -226,6 +226,26 @@ final class ProcessStreamFramingTests: XCTestCase {
 		XCTAssertEqual(emitted, records)
 	}
 
+	/// `buffer` may be a `Data` slice, whose indices do not start at 0. The
+	/// result must hold the same bytes as for a zero-based copy.
+	func testAppendTailOnASliceMatchesAZeroBasedBuffer() {
+		let slice = Data("abcdefgh".utf8).dropFirst(4)
+		XCTAssertEqual(slice.startIndex, 4)
+
+		// Limit 10 needs no trimming, 6 is an exact fit, 4 trims part of the
+		// old bytes, and 2 and 1 leave none of them.
+		for (limit, expected) in [(10, "efghij"), (6, "efghij"), (4, "ghij"), (2, "ij"), (1, "j")] {
+			var sliced = slice
+			var zeroBased = Data(slice)
+			for chunk in ["i", "j"] {
+				appendTail(&sliced, chunk: Data(chunk.utf8), limit: limit)
+				appendTail(&zeroBased, chunk: Data(chunk.utf8), limit: limit)
+			}
+			XCTAssertEqual(sliced, zeroBased, "limit \(limit)")
+			XCTAssertEqual(String(decoding: sliced, as: UTF8.self), expected, "limit \(limit)")
+		}
+	}
+
 	func testMakeUTF8SampleTruncationFlag() {
 		let data = Data("hello".utf8)
 		let sample = makeUTF8Sample(from: data, limit: 3)

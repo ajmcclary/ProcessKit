@@ -6,7 +6,7 @@ public func appendTail(_ buffer: inout Data, chunk: Data, limit: Int) {
 	buffer.append(chunk)
 	if buffer.count > limit {
 		let overflow = buffer.count - limit
-		buffer.removeSubrange(0..<overflow)
+		buffer.removeSubrange(buffer.startIndex..<buffer.startIndex + overflow)
 	}
 }
 
