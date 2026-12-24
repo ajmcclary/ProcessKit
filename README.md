@@ -36,6 +36,58 @@ could share one implementation instead of copying it:
   `isASCIIWhitespace`, `trimmedASCIIWhitespace`, and
   `repairJSONStringControlCharacters`.
 
+### Buffering across reads
+
+A pipe read can end anywhere, even inside a UTF-8 scalar. Choose the framer by
+how the producer separates records:
+
+| | `LineFramer` | `JSONStreamFramer` |
+|---|---|---|
+| Record ends at | `\n` (an optional `\r` before it is removed) | the `}` that closes a top-level object |
+| Text between records | delivered; an empty line is empty `Data` | discarded |
+| Incomplete record | held by the framer | returned as `remainder`; you hold it |
+| Read ends inside a UTF-8 scalar | nothing to do | no frames and no remainder: keep your buffer |
+| End of stream | call `flush` for an unterminated last line | leftover bytes are a truncated object, noise, or invalid UTF-8 (which can hide a complete object) |
+
+Here both framers receive the same kind of output in two reads that split 👋:
+
+```swift
+import Foundation
+import ProcessStreamFraming
+
+// Newline-delimited: the framer holds the incomplete line.
+let ndjson = Data("{\"text\":\"say \\\"hi\\\" 👋\"}\n\n{\"last\":1}".utf8)
+let lineSplit = ndjson.firstIndex(of: 0xF0)! + 2 // 👋 is F0 9F 91 8B
+var framer = LineFramer()
+var lines: [String] = []
+for read in [ndjson[..<lineSplit], ndjson[lineSplit...]] {
+    framer.feed(read) { lines.append(String(decoding: $0, as: UTF8.self)) }
+}
+framer.flush { lines.append(String(decoding: $0, as: UTF8.self)) }
+// lines == [#"{"text":"say \"hi\" 👋"}"#, "", #"{"last":1}"#]
+
+// Concatenated objects: you hold the buffer.
+let concatenated = Data(#"{"text":"say \"hi\" 👋"}{"next":"#.utf8)
+let objectSplit = concatenated.firstIndex(of: 0xF0)! + 2
+var buffer = Data()
+var objects: [String] = []
+for read in [concatenated[..<objectSplit], concatenated[objectSplit...]] {
+    buffer.append(read)
+    let result = JSONStreamFramer.splitConcatenatedObjects(buffer)
+    objects += result.frames.map { String(decoding: $0, as: UTF8.self) }
+    // Both empty: only noise so far, or an incomplete scalar. Keep the bytes.
+    if !result.frames.isEmpty || !result.remainder.isEmpty {
+        buffer = result.remainder
+    }
+}
+// objects == [#"{"text":"say \"hi\" 👋"}"#]
+// buffer == Data(#"{"next":"#.utf8), waiting for the next read
+```
+
+Limit the size of `buffer` in production: an object that never closes, or bytes
+that never become valid UTF-8, would keep it growing. `LineFramer` limits what
+it holds through `LineFramer.Limits` and reports the loss as `.overflow`.
+
 It is a **separate target and product**: it has no dependency on the
 `ProcessKit` target, and consumers that only spawn and reap processes
 never link it.
